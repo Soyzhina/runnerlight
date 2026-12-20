@@ -1,0 +1,550 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Light's Run — Death Note</title>
+<style>
+  html,body{margin:0;padding:0;overflow:hidden;background:#000;color:#c9a96e;font-family:Georgia,serif;user-select:none;}
+  canvas{display:block;}
+  #ui{position:fixed;inset:0;pointer-events:none;text-shadow:0 0 8px #000,0 0 2px #000;}
+  #title{position:absolute;top:14px;left:16px;font-size:22px;letter-spacing:4px;color:#d4af37;}
+  #score{position:absolute;top:14px;right:16px;font-size:20px;color:#d4af37;text-align:right;}
+  #best{position:absolute;top:44px;right:16px;font-size:14px;color:#888;}
+  #speed{position:absolute;top:68px;right:16px;font-size:13px;color:#ff6644;}
+  #hint{position:absolute;bottom:18px;left:50%;transform:translateX(-50%);font-size:14px;opacity:.85;text-align:center;}
+  #msg{position:absolute;top:45%;left:50%;transform:translate(-50%,-50%);font-size:40px;color:#ff3030;text-align:center;letter-spacing:6px;opacity:0;transition:opacity .4s;}
+  #msg.show{opacity:1;}
+  #vignette{position:fixed;inset:0;pointer-events:none;background:radial-gradient(ellipse at center, transparent 40%, rgba(0,0,0,.9) 100%);}
+  #start,#death{position:fixed;inset:0;background:rgba(0,0,0,.95);display:flex;align-items:center;justify-content:center;flex-direction:column;cursor:pointer;z-index:10;}
+  #start h1,#death h1{color:#d4af37;font-size:52px;letter-spacing:10px;margin:0;text-shadow:0 0 20px #8b0000;}
+  #start p,#death p{color:#888;margin-top:10px;letter-spacing:3px;}
+  #death h2{color:#ff3030;font-size:36px;letter-spacing:6px;margin:0;}
+  #deathStats{color:#c9a96e;font-size:18px;margin-top:20px;text-align:center;line-height:1.8;}
+  .sub{color:#b8860b;margin-top:40px;font-size:14px;animation:pulse 1.6s infinite;}
+  @keyframes pulse{0%,100%{opacity:.4}50%{opacity:1}}
+  #death{display:none;}
+</style>
+</head>
+<body>
+<div id="ui">
+  <div id="title">LIGHT'S RUN</div>
+  <div id="score">0</div>
+  <div id="best">BEST: 0</div>
+  <div id="speed">SPEED: 1.0x</div>
+  <div id="hint">A/D или ←/→ — полосы · SPACE — прыжок</div>
+  <div id="msg"></div>
+</div>
+<div id="vignette"></div>
+<div id="start">
+  <h1>DEATH NOTE</h1>
+  <p>— LIGHT YAGAMI'S ENDLESS RUN —</p>
+  <div class="sub">[ CLICK TO RUN ]</div>
+</div>
+<div id="death">
+  <h2>YOUR NAME WAS WRITTEN</h2>
+  <div id="deathStats"></div>
+  <div class="sub">[ CLICK TO RETRY ]</div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ===== СЦЕНА =====
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x050208);
+scene.fog = new THREE.FogExp2(0x1a0510, 0.018);
+
+const camera = new THREE.PerspectiveCamera(70, innerWidth/innerHeight, 0.1, 300);
+camera.position.set(0, 4, 8);
+camera.lookAt(0, 2, -10);
+
+const renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+// ===== СВЕТ =====
+scene.add(new THREE.AmbientLight(0x2a1a3a, 0.5));
+const moon = new THREE.DirectionalLight(0x8899ff, 0.5);
+moon.position.set(-20, 40, 10);
+scene.add(moon);
+
+const redLights = [];
+for(let i=0;i<4;i++){
+  const l = new THREE.PointLight(0xff2040, 2.0, 30, 2);
+  l.position.set((i%2?1:-1)*8, 4, -i*20);
+  scene.add(l);
+  redLights.push(l);
+}
+
+// ===== ЗЕМЛЯ (сегменты) =====
+const LANE_WIDTH = 2.5;
+const LANES = [-LANE_WIDTH, 0, LANE_WIDTH];
+const GROUND_SEGMENTS = 8;
+const SEG_LENGTH = 30;
+const groundSegments = [];
+
+function makeGroundSegment(z){
+  const group = new THREE.Group();
+  
+  // Основная земля
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(20, SEG_LENGTH),
+    new THREE.MeshStandardMaterial({color:0x1a0a15, roughness:0.9})
+  );
+  ground.rotation.x = -Math.PI/2;
+  ground.receiveShadow = true;
+  group.add(ground);
+  
+  // Разметка полос
+  for(let i=-1;i<=1;i++){
+    const line = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.1, SEG_LENGTH),
+      new THREE.MeshStandardMaterial({color:0x440011, emissive:0x220008, emissiveIntensity:0.5})
+    );
+    line.rotation.x = -Math.PI/2;
+    line.position.set(i*LANE_WIDTH + LANE_WIDTH/2, 0.01, 0);
+    group.add(line);
+  }
+  
+  // Боковые фонари
+  for(let side=-1;side<=1;side+=2){
+    for(let i=0;i<3;i++){
+      const pole = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.1, 0.15, 5, 6),
+        new THREE.MeshStandardMaterial({color:0x0a0508})
+      );
+      pole.position.set(side*9, 2.5, -SEG_LENGTH/2 + i*SEG_LENGTH/3);
+      pole.castShadow = true;
+      group.add(pole);
+      
+      const lamp = new THREE.Mesh(
+        new THREE.SphereGeometry(0.3, 8, 8),
+        new THREE.MeshStandardMaterial({color:0xff2030, emissive:0xff1020, emissiveIntensity:1.5})
+      );
+      lamp.position.set(side*9, 5, -SEG_LENGTH/2 + i*SEG_LENGTH/3);
+      group.add(lamp);
+    }
+  }
+  
+  group.position.z = z;
+  scene.add(group);
+  return group;
+}
+
+for(let i=0;i<GROUND_SEGMENTS;i++){
+  groundSegments.push(makeGroundSegment(-i*SEG_LENGTH));
+}
+
+// ===== ЛАЙТ ЯГАМИ =====
+const lightChar = new THREE.Group();
+const hairMat = new THREE.MeshStandardMaterial({color:0x8b5a2b, roughness:0.8});
+const skinMat = new THREE.MeshStandardMaterial({color:0xffdbac, roughness:0.7});
+const uniformMat = new THREE.MeshStandardMaterial({color:0x1a1a2e, roughness:0.6});
+const shirtMat = new THREE.MeshStandardMaterial({color:0xffffff, roughness:0.7});
+const tieMat = new THREE.MeshStandardMaterial({color:0x8b0000, roughness:0.6});
+
+const head = new THREE.Mesh(new THREE.SphereGeometry(0.45, 20, 20), skinMat);
+head.position.y = 2.8; head.scale.set(1, 1.05, 1); head.castShadow = true;
+lightChar.add(head);
+
+const hair = new THREE.Mesh(new THREE.SphereGeometry(0.48, 20, 20), hairMat);
+hair.position.y = 2.9; hair.scale.set(1.05, 0.9, 1.1); hair.castShadow = true;
+lightChar.add(hair);
+
+const bangs = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.2, 0.3), hairMat);
+bangs.position.set(0, 2.75, 0.35); bangs.castShadow = true;
+lightChar.add(bangs);
+
+const eyeMat = new THREE.MeshStandardMaterial({color:0x8b4513, emissive:0x331100, emissiveIntensity:0.3});
+const eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.08, 12, 12), eyeMat);
+eyeL.position.set(-0.15, 2.8, 0.4); lightChar.add(eyeL);
+const eyeR = eyeL.clone(); eyeR.position.x = 0.15; lightChar.add(eyeR);
+
+const torso = new THREE.Mesh(new THREE.BoxGeometry(1.0, 1.5, 0.7), uniformMat);
+torso.position.y = 1.6; torso.castShadow = true;
+lightChar.add(torso);
+
+const shirt = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.3, 0.5), shirtMat);
+shirt.position.set(0, 2.3, 0.1); lightChar.add(shirt);
+
+const tie = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.6, 0.05), tieMat);
+tie.position.set(0, 1.9, 0.36); lightChar.add(tie);
+const tieKnot = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), tieMat);
+tieKnot.position.set(0, 2.2, 0.36); lightChar.add(tieKnot);
+
+const legL = new THREE.Mesh(new THREE.BoxGeometry(0.35, 1.3, 0.4), uniformMat);
+legL.position.set(-0.25, 0.5, 0); legL.castShadow = true;
+lightChar.add(legL);
+const legR = legL.clone(); legR.position.x = 0.25;
+lightChar.add(legR);
+
+const armL = new THREE.Mesh(new THREE.BoxGeometry(0.25, 1.2, 0.3), uniformMat);
+armL.position.set(-0.65, 1.6, 0); armL.castShadow = true;
+lightChar.add(armL);
+const armR = armL.clone(); armR.position.x = 0.65;
+lightChar.add(armR);
+
+const shoeL = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.15, 0.45), new THREE.MeshStandardMaterial({color:0x1a1a1a}));
+shoeL.position.set(-0.25, -0.1, 0.05); shoeL.castShadow = true;
+lightChar.add(shoeL);
+const shoeR = shoeL.clone(); shoeR.position.x = 0.25;
+lightChar.add(shoeR);
+
+scene.add(lightChar);
+
+// ===== ПРЕПЯТСТВИЯ И ЯБЛОКИ =====
+const obstacles = [];
+const apples = [];
+const SPAWN_Z = -120;
+const DESPAWN_Z = 15;
+
+function makeObstacle(lane, type){
+  const group = new THREE.Group();
+  let hitbox = {w:0, h:0, d:0, yOff:0};
+  
+  if(type === 'block'){
+    // Высокий блок — надо перепрыгнуть
+    const m = new THREE.Mesh(
+      new THREE.BoxGeometry(2, 1.8, 1.5),
+      new THREE.MeshStandardMaterial({color:0x2a0a0a, emissive:0x440011, emissiveIntensity:0.4, roughness:0.8})
+    );
+    m.position.y = 0.9;
+    m.castShadow = true;
+    group.add(m);
+    hitbox = {w:1.8, h:1.8, d:1.3, yOff:0.9};
+  } else if(type === 'low'){
+    // Низкая балка — надо перепрыгнуть
+    const m = new THREE.Mesh(
+      new THREE.BoxGeometry(2, 0.5, 1),
+      new THREE.MeshStandardMaterial({color:0x3a1a1a, emissive:0x660022, emissiveIntensity:0.5, roughness:0.7})
+    );
+    m.position.y = 0.25;
+    m.castShadow = true;
+    group.add(m);
+    hitbox = {w:1.8, h:0.5, d:0.8, yOff:0.25};
+  } else if(type === 'wall'){
+    // Высокая стена на всю полосу
+    const m = new THREE.Mesh(
+      new THREE.BoxGeometry(2.2, 3, 0.8),
+      new THREE.MeshStandardMaterial({color:0x1a0505, emissive:0x330008, emissiveIntensity:0.3, roughness:0.9})
+    );
+    m.position.y = 1.5;
+    m.castShadow = true;
+    group.add(m);
+    hitbox = {w:2.0, h:3.0, d:0.6, yOff:1.5};
+  }
+  
+  group.position.set(LANES[lane], 0, SPAWN_Z);
+  scene.add(group);
+  obstacles.push({group, lane, type, hitbox, passed:false});
+}
+
+function makeApple(lane, y){
+  const group = new THREE.Group();
+  const m = new THREE.Mesh(
+    new THREE.SphereGeometry(0.4, 16, 16),
+    new THREE.MeshStandardMaterial({color:0xff1020, emissive:0xff0020, emissiveIntensity:1.5, roughness:0.3})
+  );
+  m.castShadow = true;
+  group.add(m);
+  
+  const l = new THREE.PointLight(0xff2030, 1.5, 5);
+  group.add(l);
+  
+  group.position.set(LANES[lane], y, SPAWN_Z);
+  scene.add(group);
+  apples.push({group, lane, collected:false});
+}
+
+// ===== ИГРОК =====
+const player = {
+  lane: 1, // 0=лево, 1=центр, 2=право
+  targetX: 0,
+  x: 0,
+  y: 0,
+  vy: 0,
+  onGround: true,
+  radius: 0.4
+};
+
+// ===== СОСТОЯНИЕ ИГРЫ =====
+let running = false;
+let dead = false;
+let distance = 0;
+let applesCollected = 0;
+let speed = 15;
+let baseSpeed = 15;
+let spawnTimer = 0;
+let appleTimer = 0;
+let best = parseInt(localStorage.getItem('lightrun_best') || '0');
+
+// ===== UI =====
+const scoreEl = document.getElementById('score');
+const bestEl = document.getElementById('best');
+const speedEl = document.getElementById('speed');
+const msgEl = document.getElementById('msg');
+const startEl = document.getElementById('start');
+const deathEl = document.getElementById('death');
+const deathStats = document.getElementById('deathStats');
+bestEl.textContent = `BEST: ${best}`;
+
+function showMsg(t, color='#ff3030'){
+  msgEl.textContent = t;
+  msgEl.style.color = color;
+  msgEl.classList.add('show');
+  setTimeout(()=>msgEl.classList.remove('show'), 1200);
+}
+
+function startGame(){
+  running = true;
+  dead = false;
+  distance = 0;
+  applesCollected = 0;
+  speed = baseSpeed;
+  player.lane = 1;
+  player.targetX = 0;
+  player.x = 0;
+  player.y = 0;
+  player.vy = 0;
+  player.onGround = true;
+  
+  // Очистка препятствий
+  for(const o of obstacles) scene.remove(o.group);
+  obstacles.length = 0;
+  for(const a of apples) scene.remove(a.group);
+  apples.length = 0;
+  
+  spawnTimer = 2;
+  appleTimer = 1;
+  
+  startEl.style.display = 'none';
+  deathEl.style.display = 'none';
+}
+
+function die(){
+  if(dead) return;
+  dead = true;
+  running = false;
+  
+  const score = Math.floor(distance) + applesCollected * 50;
+  if(score > best){
+    best = score;
+    localStorage.setItem('lightrun_best', best);
+    bestEl.textContent = `BEST: ${best}`;
+  }
+  
+  deathStats.innerHTML = `
+    DISTANCE: ${Math.floor(distance)}m<br>
+    APPLES: ${applesCollected}<br>
+    SCORE: ${score}<br>
+    BEST: ${best}
+  `;
+  deathEl.style.display = 'flex';
+}
+
+// ===== УПРАВЛЕНИЕ =====
+const keys = {};
+addEventListener('keydown', e => {
+  keys[e.code] = true;
+  if(e.code === 'Space') e.preventDefault();
+  
+  if(!running && !dead && startEl.style.display !== 'none') return;
+  
+  if(running){
+    if(e.code === 'ArrowLeft' || e.code === 'KeyA'){
+      if(player.lane > 0) player.lane--;
+      player.targetX = LANES[player.lane];
+    }
+    if(e.code === 'ArrowRight' || e.code === 'KeyD'){
+      if(player.lane < 2) player.lane++;
+      player.targetX = LANES[player.lane];
+    }
+    if(e.code === 'Space' && player.onGround){
+      player.vy = 12;
+      player.onGround = false;
+    }
+  }
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+
+startEl.addEventListener('click', startGame);
+deathEl.addEventListener('click', startGame);
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth/innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ===== КОЛЛИЗИИ =====
+function checkCollision(o){
+  const px = player.x;
+  const py = player.y + 1.2; // центр хитбокса игрока
+  const pz = 0; // игрок всегда на z=0
+  
+  const ox = o.group.position.x;
+  const oy = o.hitbox.yOff;
+  const oz = o.group.position.z;
+  
+  const dx = Math.abs(px - ox);
+  const dy = Math.abs(py - oy);
+  const dz = Math.abs(pz - oz);
+  
+  return dx < (o.hitbox.w/2 + player.radius) &&
+         dy < (o.hitbox.h/2 + 0.8) &&
+         dz < (o.hitbox.d/2 + 0.4);
+}
+
+function checkApple(a){
+  const dx = Math.abs(player.x - a.group.position.x);
+  const dy = Math.abs((player.y + 1.2) - a.group.position.y);
+  const dz = Math.abs(0 - a.group.position.z);
+  return dx < 1.2 && dy < 1.2 && dz < 1.2;
+}
+
+// ===== ГЛАВНЫЙ ЦИКЛ =====
+const clock = new THREE.Clock();
+
+function animate(){
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const t = clock.elapsedTime;
+  
+  if(running){
+    // Увеличение скорости
+    speed = baseSpeed + distance * 0.03;
+    if(speed > 40) speed = 40;
+    
+    // Дистанция
+    distance += speed * dt;
+    
+    // Плавное перемещение между полосами
+    player.x += (player.targetX - player.x) * Math.min(1, dt * 12);
+    
+    // Гравитация и прыжок
+    player.vy -= 30 * dt;
+    player.y += player.vy * dt;
+    if(player.y <= 0){
+      player.y = 0;
+      player.vy = 0;
+      player.onGround = true;
+    }
+    
+    // Спавн препятствий
+    spawnTimer -= dt;
+    if(spawnTimer <= 0){
+      const pattern = Math.random();
+      if(pattern < 0.5){
+        // Одно препятствие
+        const lane = Math.floor(Math.random() * 3);
+        const types = ['block', 'low', 'wall'];
+        makeObstacle(lane, types[Math.floor(Math.random() * types.length)]);
+      } else if(pattern < 0.8){
+        // Два препятствия
+        const lanes = [0,1,2].sort(() => Math.random()-0.5).slice(0,2);
+        for(const l of lanes){
+          makeObstacle(l, Math.random() < 0.5 ? 'block' : 'wall');
+        }
+      } else {
+        // Одно препятствие + яблоки
+        const lane = Math.floor(Math.random() * 3);
+        makeObstacle(lane, 'low');
+        for(let i=0;i<3;i++){
+          const appleLane = (lane + 1 + i) % 3;
+          makeApple(appleLane, 1.5 + Math.sin(i)*0.3);
+        }
+      }
+      spawnTimer = 1.5 + Math.random() * 1.5 - distance * 0.005;
+      if(spawnTimer < 0.7) spawnTimer = 0.7;
+    }
+    
+    // Спавн яблок
+    appleTimer -= dt;
+    if(appleTimer <= 0){
+      const lane = Math.floor(Math.random() * 3);
+      makeApple(lane, 1.5);
+      appleTimer = 2 + Math.random() * 2;
+    }
+    
+    // Движение препятствий и яблок
+    for(let i=obstacles.length-1; i>=0; i--){
+      const o = obstacles[i];
+      o.group.position.z += speed * dt;
+      
+      if(!o.passed && o.group.position.z > 0){
+        o.passed = true;
+      }
+      
+      if(o.group.position.z > DESPAWN_Z){
+        scene.remove(o.group);
+        obstacles.splice(i, 1);
+      } else if(checkCollision(o)){
+        die();
+      }
+    }
+    
+    for(let i=apples.length-1; i>=0; i--){
+      const a = apples[i];
+      a.group.position.z += speed * dt;
+      a.group.rotation.y = t * 2;
+      a.group.position.y = 1.5 + Math.sin(t*3 + i)*0.2;
+      
+      if(a.group.position.z > DESPAWN_Z){
+        scene.remove(a.group);
+        apples.splice(i, 1);
+      } else if(!a.collected && checkApple(a)){
+        a.collected = true;
+        applesCollected++;
+        scene.remove(a.group);
+        apples.splice(i, 1);
+        showMsg('+50', '#ffaa00');
+      }
+    }
+    
+    // Движение сегментов земли
+    for(const seg of groundSegments){
+      seg.position.z += speed * dt;
+      if(seg.position.z > SEG_LENGTH){
+        seg.position.z -= GROUND_SEGMENTS * SEG_LENGTH;
+      }
+    }
+    
+    // UI
+    const score = Math.floor(distance) + applesCollected * 50;
+    scoreEl.textContent = score;
+    speedEl.textContent = `SPEED: ${(speed/baseSpeed).toFixed(1)}x`;
+  }
+  
+  // Анимация Лайта (всегда, даже на экране смерти)
+  lightChar.position.set(player.x, player.y, 0);
+  
+  if(running){
+    // Анимация бега
+    const runSpeed = 15;
+    legL.rotation.x = Math.sin(t * runSpeed) * 0.8;
+    legR.rotation.x = -Math.sin(t * runSpeed) * 0.8;
+    armL.rotation.x = -Math.sin(t * runSpeed) * 0.6;
+    armR.rotation.x = Math.sin(t * runSpeed) * 0.6;
+    lightChar.position.y += Math.abs(Math.sin(t * runSpeed)) * 0.08;
+  } else {
+    // Стойка
+    legL.rotation.x *= 0.8;
+    legR.rotation.x *= 0.8;
+    armL.rotation.x *= 0.8;
+    armR.rotation.x *= 0.8;
+  }
+  
+  // Мерцание красных огней
+  for(let i=0;i<redLights.length;i++){
+    redLights[i].intensity = 2.0 + Math.sin(t*3+i)*0.5 + Math.random()*0.3;
+    redLights[i].position.z = -i*20 + (running ? (t*speed*0.1) % 20 : 0);
+  }
+  
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
